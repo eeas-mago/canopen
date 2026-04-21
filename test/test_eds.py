@@ -5,7 +5,7 @@ import canopen
 from canopen.objectdictionary.eds import _signed_int_from_hex
 from canopen.utils import pretty_index
 
-from .util import DATATYPES_EDS, SAMPLE_EDS, tmp_file
+from .util import COMPACT_PDO_EDS, COMPACT_PDO_MIXED_EDS, DATATYPES_EDS, SAMPLE_EDS, tmp_file
 
 
 class TestEDS(unittest.TestCase):
@@ -395,6 +395,222 @@ class TestEDS(unittest.TestCase):
                                      f" mismatch on {pretty_index(evar.index, evar.subindex)}")
 
                 self.assertEqual(self.od.comments, exported_od.comments)
+
+
+class TestCompactPDO(unittest.TestCase):
+    """Tests for CompactPDO implicit PDO creation in import_eds."""
+
+    def _load(self, path):
+        od = canopen.import_od(path)
+        return od
+
+    # --- compact_pdo.eds: CompactPDO=63, NrOfRXPDO=2, NrOfTXPDO=2, no explicit PDOs ---
+
+    def test_implicit_rpdo_created(self):
+        od = self._load(COMPACT_PDO_EDS)
+        self.assertIn(0x1400, od)
+        self.assertIn(0x1401, od)
+
+    def test_implicit_tpdo_created(self):
+        od = self._load(COMPACT_PDO_EDS)
+        self.assertIn(0x1800, od)
+        self.assertIn(0x1801, od)
+
+    def test_sub0_value_equals_bit_length(self):
+        # CompactPDO=63 (0x3F), bit_length() = 6
+        od = self._load(COMPACT_PDO_EDS)
+        self.assertEqual(od[0x1400][0].value, 6)
+        self.assertEqual(od[0x1800][0].value, 6)
+
+    def test_all_six_subs_created(self):
+        od = self._load(COMPACT_PDO_EDS)
+        for sub_idx in range(1, 7):
+            self.assertIn(sub_idx, od[0x1400].subindices,
+                          f"RPDO comm: sub{sub_idx} missing")
+            self.assertIn(sub_idx, od[0x1800].subindices,
+                          f"TPDO comm: sub{sub_idx} missing")
+
+    def test_sub_data_types(self):
+        from canopen.objectdictionary import datatypes
+        od = self._load(COMPACT_PDO_EDS)
+        rec = od[0x1400]
+        self.assertEqual(rec[1].data_type, datatypes.UNSIGNED32)
+        self.assertEqual(rec[2].data_type, datatypes.UNSIGNED8)
+        self.assertEqual(rec[3].data_type, datatypes.UNSIGNED16)
+        self.assertEqual(rec[4].data_type, datatypes.UNSIGNED8)
+        self.assertEqual(rec[5].data_type, datatypes.UNSIGNED16)
+        self.assertEqual(rec[6].data_type, datatypes.UNSIGNED8)
+
+    def test_rpdo_sub_names(self):
+        od = self._load(COMPACT_PDO_EDS)
+        rec = od[0x1400]
+        self.assertEqual(rec[1].name, "COB-ID use by RPDO 1")
+        self.assertEqual(rec[2].name, "Transmission type")
+        self.assertEqual(rec[3].name, "Inhibit time")
+        self.assertEqual(rec[4].name, "Reserved")
+        self.assertEqual(rec[5].name, "Event timer")
+        self.assertEqual(rec[6].name, "SYNC start value")
+
+    def test_tpdo_sub_names(self):
+        od = self._load(COMPACT_PDO_EDS)
+        rec = od[0x1800]
+        self.assertEqual(rec[1].name, "COB-ID use by TPDO 1")
+        self.assertEqual(rec[2].name, "Transmission type")
+        self.assertEqual(rec[3].name, "Inhibit time")
+        self.assertEqual(rec[4].name, "Reserved")
+        self.assertEqual(rec[5].name, "Event timer")
+        self.assertEqual(rec[6].name, "SYNC start value")
+
+    def test_mapping_record(self):
+        # compact_pdo.eds has Granularity=0: mapping is fixed, no mapping records created
+        od = self._load(COMPACT_PDO_EDS)
+        self.assertNotIn(0x1600, od)
+        self.assertNotIn(0x1601, od)
+        self.assertNotIn(0x1A00, od)
+        self.assertNotIn(0x1A01, od)
+
+    def test_no_extra_pdos_beyond_count(self):
+        od = self._load(COMPACT_PDO_EDS)
+        # NrOfRXPDO=2, NrOfTXPDO=2 — indices 0x1402, 0x1602, 0x1802, 0x1A02 must not exist
+        self.assertNotIn(0x1402, od)
+        self.assertNotIn(0x1602, od)
+        self.assertNotIn(0x1802, od)
+        self.assertNotIn(0x1A02, od)
+
+    # --- sample.eds: CompactPDO=0 — no implicit PDOs should be created ---
+
+    def test_no_implicit_pdos_when_compact_pdo_zero(self):
+        od = self._load(SAMPLE_EDS)
+        # sample.eds has only PDOs 1-4 explicitly; PDO 5 must not be created
+        self.assertNotIn(0x1404, od)
+        self.assertNotIn(0x1604, od)
+        self.assertNotIn(0x1804, od)
+        self.assertNotIn(0x1A04, od)
+
+    # --- compact_pdo_mixed.eds: CompactPDO=33 (0x21=sub1+sub6), NrOfRXPDO=6, NrOfTXPDO=6 ---
+
+    def test_implicit_pdos_5_and_6_exist(self):
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        # PDOs 1-4 come from sample.eds explicitly; 5 and 6 are created implicitly
+        self.assertIn(0x1404, od)
+        self.assertIn(0x1405, od)
+        self.assertIn(0x1604, od)
+        self.assertIn(0x1605, od)
+        self.assertIn(0x1804, od)
+        self.assertIn(0x1805, od)
+        self.assertIn(0x1A04, od)
+        self.assertIn(0x1A05, od)
+
+    def test_no_pdo_7_created(self):
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        self.assertNotIn(0x1406, od)
+        self.assertNotIn(0x1806, od)
+
+    def test_sparse_mask_sub0_value(self):
+        # CompactPDO=33 (0b100001), bit_length() = 6
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        self.assertEqual(od[0x1404][0].value, 6)
+        self.assertEqual(od[0x1804][0].value, 6)
+
+    def test_sparse_mask_sub1_and_sub6_present(self):
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        self.assertIn(1, od[0x1404].subindices)
+        self.assertIn(6, od[0x1404].subindices)
+        self.assertIn(1, od[0x1804].subindices)
+        self.assertIn(6, od[0x1804].subindices)
+
+    def test_sparse_mask_sub2_sub3_sub4_sub5_absent(self):
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        for sub_idx in (2, 3, 4, 5):
+            self.assertNotIn(sub_idx, od[0x1404].subindices,
+                             f"0x1404 sub{sub_idx} should not exist")
+            self.assertNotIn(sub_idx, od[0x1804].subindices,
+                             f"0x1804 sub{sub_idx} should not exist")
+
+    def test_explicit_pdos_not_overwritten(self):
+        # sample.eds has explicit 0x1400 with sub2 named "Transmission type RPDO 1"
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        self.assertIn(2, od[0x1400].subindices)
+        self.assertEqual(od[0x1400][2].name, "Transmission type RPDO 1")
+
+
+    def test_granularity_parsed_as_int(self):
+        od = self._load(COMPACT_PDO_EDS)
+        self.assertEqual(od.device_information.granularity, 0)
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        self.assertEqual(od.device_information.granularity, 8)
+
+    def test_no_mapping_records_when_granularity_zero(self):
+        # compact_pdo.eds has Granularity=0 — no mapping records should be created
+        od = self._load(COMPACT_PDO_EDS)
+        self.assertNotIn(0x1600, od)
+        self.assertNotIn(0x1601, od)
+        self.assertNotIn(0x1A00, od)
+        self.assertNotIn(0x1A01, od)
+
+    def test_mapping_subobjects_with_granularity(self):
+        # compact_pdo_mixed.eds has Granularity=8 → 64//8 = 8 mapping sub-objects per PDO
+        from canopen.objectdictionary import datatypes
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        for idx in (0x1604, 0x1605, 0x1A04, 0x1A05):
+            self.assertIn(idx, od)
+            rec = od[idx]
+            for sub_idx in range(1, 9):
+                self.assertIn(sub_idx, rec.subindices,
+                              f"0x{idx:04X} sub{sub_idx} missing")
+                self.assertEqual(rec[sub_idx].data_type, datatypes.UNSIGNED32,
+                                 f"0x{idx:04X} sub{sub_idx} data_type wrong")
+                self.assertEqual(rec[sub_idx].access_type, "rw",
+                                 f"0x{idx:04X} sub{sub_idx} access_type wrong")
+
+    def test_export_compact_roundtrip(self):
+        import io
+        od = self._load(COMPACT_PDO_EDS)
+        buf = io.StringIO()
+        canopen.export_od(od, buf, "eds")
+        content = buf.getvalue()
+        # Compact-implicit comm records must not appear as explicit sections
+        self.assertNotIn("[1400]", content)
+        self.assertNotIn("[1401]", content)
+        self.assertNotIn("[1800]", content)
+        self.assertNotIn("[1801]", content)
+        self.assertIn("CompactPDO", content)
+        # Re-import must recreate the implicit PDO comm records from CompactPDO + NrOf*PDO
+        buf.seek(0)
+        buf.name = "mock.eds"
+        od2 = canopen.import_od(buf)
+        self.assertIn(0x1400, od2)
+        self.assertIn(0x1401, od2)
+        self.assertIn(0x1800, od2)
+        self.assertIn(0x1801, od2)
+        self.assertEqual(od2[0x1400][0].value, 6)
+        self.assertEqual(od2.device_information.compact_pdo, 63)
+
+    def test_export_compact_mixed_roundtrip(self):
+        import io
+        od = self._load(COMPACT_PDO_MIXED_EDS)
+        buf = io.StringIO()
+        canopen.export_od(od, buf, "eds")
+        content = buf.getvalue()
+        # Explicit PDO comm records must be exported
+        self.assertIn("[1400]", content)
+        self.assertIn("[1403]", content)
+        # Compact-implicit comm records must NOT be exported
+        self.assertNotIn("[1404]", content)
+        self.assertNotIn("[1405]", content)
+        # Explicit mapping records must be exported
+        self.assertIn("[1600]", content)
+        self.assertIn("[1603]", content)
+        # Compact-implicit mapping records (empty) must NOT be exported
+        self.assertNotIn("[1604]", content)
+        self.assertNotIn("[1605]", content)
+        # Re-import must recreate compact PDOs 5 and 6
+        buf.seek(0)
+        buf.name = "mock.eds"
+        od2 = canopen.import_od(buf)
+        self.assertIn(0x1404, od2)
+        self.assertIn(0x1405, od2)
+        self.assertEqual(od2.device_information.compact_pdo, 33)
 
 
 if __name__ == "__main__":

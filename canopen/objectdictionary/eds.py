@@ -71,11 +71,12 @@ def import_eds(source, node_id):
             (str, "OrderCode", "order_code"),
             (bool, "SimpleBootUpMaster", "simple_boot_up_master"),
             (bool, "SimpleBootUpSlave", "simple_boot_up_slave"),
-            (bool, "Granularity", "granularity"),
+            (int, "Granularity", "granularity"),
             (bool, "DynamicChannelsSupported", "dynamic_channels_supported"),
             (bool, "GroupMessaging", "group_messaging"),
             (int, "NrOfRXPDO", "nr_of_RXPDO"),
             (int, "NrOfTXPDO", "nr_of_TXPDO"),
+            (int, "CompactPDO", "compact_pdo"),
             (bool, "LSS_Supported", "LSS_supported"),
         ]:
             try:
@@ -178,7 +179,119 @@ def import_eds(source, node_id):
                 if var is not None:
                     entry.add_member(var)
 
+    # Create implicit PDOs
+    nr_rx = od.device_information.nr_of_RXPDO
+    nr_tx = od.device_information.nr_of_TXPDO
+    compact = od.device_information.compact_pdo
+    granularity = od.device_information.granularity or 0
+
+    # Sub-object names per CiA 301 for PDO communication parameters
+    _rpdo_comm_names = {
+        1: "COB-ID use by RPDO {}",
+        2: "Transmission type",
+        3: "Inhibit time",
+        4: "Reserved",
+        5: "Event timer",
+        6: "SYNC start value",
+    }
+    _tpdo_comm_names = {
+        1: "COB-ID use by TPDO {}",
+        2: "Transmission type",
+        3: "Inhibit time",
+        4: "Reserved",
+        5: "Event timer",
+        6: "SYNC start value",
+    }
+    # Data types per CiA 301 for PDO communication parameter sub-objects
+    _comm_types = {
+        1: datatypes.UNSIGNED32,
+        2: datatypes.UNSIGNED8,
+        3: datatypes.UNSIGNED16,
+        4: datatypes.UNSIGNED8,
+        5: datatypes.UNSIGNED16,
+        6: datatypes.UNSIGNED8,
+    }
+
+    if compact and nr_rx is not None:
+        for i in range(nr_rx):
+            comm_idx = 0x1400 + i
+            map_idx = 0x1600 + i
+
+            if comm_idx not in od:
+                rec = ODRecord(f"RPDO {i+1} communication parameter", comm_idx)
+                num_entries = compact.bit_length()
+                sub0 = ODVariable("Number of entries", comm_idx, 0)
+                sub0.data_type = datatypes.UNSIGNED8
+                sub0.access_type = "const"
+                sub0.value = num_entries
+                rec.add_member(sub0)
+                for sub_idx in range(1, 7):
+                    if compact & (1 << (sub_idx - 1)):
+                        name = _rpdo_comm_names[sub_idx].format(i + 1)
+                        var = ODVariable(name, comm_idx, sub_idx)
+                        var.access_type = "rw"
+                        var.data_type = _comm_types[sub_idx]
+                        rec.add_member(var)
+                rec._compact_implicit = True
+                od.add_object(rec)
+
+            if granularity and map_idx not in od:
+                rec = ODRecord(f"RPDO {i+1} mapping parameter", map_idx)
+                sub0 = ODVariable("Number of mapped objects", map_idx, 0)
+                sub0.data_type = datatypes.UNSIGNED8
+                sub0.access_type = "rw"
+                sub0.value = 0
+                rec.add_member(sub0)
+                for sub_idx in range(1, 64 // granularity + 1):
+                    var = ODVariable(f"Mapping object {sub_idx}", map_idx, sub_idx)
+                    var.data_type = datatypes.UNSIGNED32
+                    var.access_type = "rw"
+                    var.default = 0
+                    rec.add_member(var)
+                rec._compact_implicit = True
+                od.add_object(rec)
+
+    if compact and nr_tx is not None:
+        for i in range(nr_tx):
+            comm_idx = 0x1800 + i
+            map_idx = 0x1A00 + i
+
+            if comm_idx not in od:
+                rec = ODRecord(f"TPDO {i+1} communication parameter", comm_idx)
+                num_entries = compact.bit_length()
+                sub0 = ODVariable("Number of entries", comm_idx, 0)
+                sub0.data_type = datatypes.UNSIGNED8
+                sub0.access_type = "const"
+                sub0.value = num_entries
+                rec.add_member(sub0)
+                for sub_idx in range(1, 7):
+                    if compact & (1 << (sub_idx - 1)):
+                        name = _tpdo_comm_names[sub_idx].format(i + 1)
+                        var = ODVariable(name, comm_idx, sub_idx)
+                        var.access_type = "rw"
+                        var.data_type = _comm_types[sub_idx]
+                        rec.add_member(var)
+                rec._compact_implicit = True
+                od.add_object(rec)
+
+            if granularity and map_idx not in od:
+                rec = ODRecord(f"TPDO {i+1} mapping parameter", map_idx)
+                sub0 = ODVariable("Number of mapped objects", map_idx, 0)
+                sub0.data_type = datatypes.UNSIGNED8
+                sub0.access_type = "rw"
+                sub0.value = 0
+                rec.add_member(sub0)
+                for sub_idx in range(1, 64 // granularity + 1):
+                    var = ODVariable(f"Mapping object {sub_idx}", map_idx, sub_idx)
+                    var.data_type = datatypes.UNSIGNED32
+                    var.access_type = "rw"
+                    var.default = 0
+                    rec.add_member(var)
+                rec._compact_implicit = True
+                od.add_object(rec)
+
     return od
+
 
 
 def import_from_node(node_id: int, network: canopen.network.Network):
@@ -478,6 +591,7 @@ def export_eds(od, dest=None, file_info={}, device_commisioning=False):
         ("GroupMessaging", "group_messaging"),
         ("NrOfRXPDO", "nr_of_RXPDO"),
         ("NrOfTXPDO", "nr_of_TXPDO"),
+        ("CompactPDO", "compact_pdo"),
         ("LSS_Supported", "LSS_supported"),
     ]:
         val = getattr(od.device_information, odprop, None)
@@ -527,8 +641,18 @@ def export_eds(od, dest=None, file_info={}, device_commisioning=False):
             not manufacturer_indices(x),
         ))
 
+    def _compact_implicit_skippable(x):
+        obj = od[x]
+        if not getattr(obj, '_compact_implicit', False):
+            return False
+        # For PDO mapping records, only skip if no objects are actually mapped
+        if 0x1600 <= x <= 0x17FF or 0x1A00 <= x <= 0x1BFF:
+            return obj[0].value == 0
+        # PDO communication records: skip unconditionally when compact-implicit
+        return True
+
     supported_mantatory_indices = list(filter(mandatory_indices, od))
-    supported_optional_indices = list(filter(optional_indices, od))
+    supported_optional_indices = [x for x in od if optional_indices(x) and not _compact_implicit_skippable(x)]
     supported_manufacturer_indices = list(filter(manufacturer_indices, od))
 
     def add_list(section, list):

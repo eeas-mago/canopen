@@ -554,9 +554,10 @@ class DeviceInformation:
         self.granularity:Optional[int] = None
         self.dynamic_channels_supported:Optional[bool] = None
         self.group_messaging:Optional[bool] = None
-        self.nr_of_RXPDO:Optional[bool] = None
-        self.nr_of_TXPDO:Optional[bool] = None
-        self.LSS_supported:Optional[bool] = None
+        self.nr_of_RXPDO: Optional[int] = None
+        self.nr_of_TXPDO: Optional[int] = None
+        self.compact_pdo: Optional[int] = None
+        self.LSS_supported: Optional[bool] = None
 
 
 class ObjectDictionaryError(Exception):
